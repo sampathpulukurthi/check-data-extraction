@@ -7,10 +7,15 @@ from check_processing.models import CheckData
 
 
 KNOWN_BANKS = [
-    ("Bank of America", [r"bank\s*of\s*america", r"bankofamerica"]),
-    ("US Bank", [r"\bu\.?\s*s\.?\s*bank\b", r"\busbank\b"]),
+    # More flexible patterns to handle OCR errors (extra chars, missing letters, joined/split words)
+    ("Bank of America", [
+        r"bank\s*[a-z]{0,2}\s*of\s*[a-z]{0,2}\s*ameri",  # tolerates OCR garble like "BANK OFC AMERICANA"
+        r"bankof\s*america",
+        r"\bb\s*of\s*a\b",
+    ]),
+    ("US Bank", [r"\bu\.?\s*s\.?\s*bank\b", r"\busbank\b", r"u\s*s\s*bancorp"]),
     ("JPMorgan Chase", [r"\bchase\b", r"jpmorgan", r"j\.?p\.?\s*morgan"]),
-    ("Wells Fargo", [r"wells\s*fargo"]),
+    ("Wells Fargo", [r"wells\s*[a-z]{0,2}\s*fargo"]),
     ("Citibank", [r"\bciti(?:bank|group)?\b"]),
     ("Capital One", [r"capital\s*one"]),
     ("PNC Bank", [r"\bpnc\b"]),
@@ -25,6 +30,59 @@ KNOWN_BANKS = [
     ("Charles Schwab", [r"charles\s*schwab", r"\bschwab\b"]),
     ("BMO Harris", [r"bmo\s*harris", r"\bbmo\b"]),
 ]
+
+# Bank name fuzzy matching tokens (lowercase, no spaces).
+# Only include tokens >= 10 chars to avoid false positives on short matches.
+BANK_FUZZY_TOKENS = [
+    ("Bank of America", "bankofamerica"),
+    ("Wells Fargo", "wellsfargo"),
+    ("Capital One", "capitalone"),
+    ("JPMorgan Chase", "jpmorganchase"),
+]
+
+# Routing number prefix → bank lookup (FedACH directory subset).
+# These are the most common routing numbers per major US bank.
+ROUTING_TO_BANK = {
+    # Bank of America
+    "011000138": "Bank of America", "011900254": "Bank of America",
+    "021000322": "Bank of America", "021200339": "Bank of America",
+    "026009593": "Bank of America", "051000017": "Bank of America",
+    "052001633": "Bank of America", "053000196": "Bank of America",
+    "053904483": "Bank of America", "054001204": "Bank of America",
+    "061000052": "Bank of America", "061100606": "Bank of America",
+    "061112788": "Bank of America", "063000047": "Bank of America",
+    "063100277": "Bank of America", "111000025": "Bank of America",
+    "111900659": "Bank of America", "121000358": "Bank of America",
+    "122000661": "Bank of America", "122101706": "Bank of America",
+    "123006800": "Bank of America", "125000024": "Bank of America",
+    # JPMorgan Chase
+    "021000021": "JPMorgan Chase", "021100361": "JPMorgan Chase",
+    "022300173": "JPMorgan Chase", "071000013": "JPMorgan Chase",
+    "072000326": "JPMorgan Chase", "074000010": "JPMorgan Chase",
+    "083000137": "JPMorgan Chase", "111000614": "JPMorgan Chase",
+    "267084131": "JPMorgan Chase", "322271627": "JPMorgan Chase",
+    # Wells Fargo
+    "121000248": "Wells Fargo", "102000076": "Wells Fargo",
+    "104000058": "Wells Fargo", "107002192": "Wells Fargo",
+    "121042882": "Wells Fargo", "122105278": "Wells Fargo",
+    # US Bank
+    "091000022": "US Bank", "091300023": "US Bank", "123000220": "US Bank",
+    "081202759": "US Bank", "082000549": "US Bank", "104000029": "US Bank",
+    # Citibank
+    "021000089": "Citibank", "031100209": "Citibank", "266086554": "Citibank",
+    "321171184": "Citibank",
+    # Capital One
+    "031176110": "Capital One", "051405515": "Capital One",
+    "065000090": "Capital One", "056073502": "Capital One",
+    # PNC Bank
+    "031000053": "PNC Bank", "043000096": "PNC Bank", "054000030": "PNC Bank",
+    "071921891": "PNC Bank", "083000108": "PNC Bank", "267084199": "PNC Bank",
+    # TD Bank
+    "011103093": "TD Bank", "031101266": "TD Bank", "054001725": "TD Bank",
+    "067014822": "TD Bank", "211370545": "TD Bank",
+    # Truist
+    "053101121": "Truist", "061000104": "Truist", "263191387": "Truist",
+}
 
 ADDRESS_LINE_PATTERN = re.compile(
     r"\b\d{1,6}\s+[A-Z0-9][A-Z0-9\s\.,#\-]{2,}\b",
@@ -63,6 +121,7 @@ def parse_check_text(raw_text: str, confidence: float | None = None) -> CheckDat
     normalized_text = "\n".join(lines)
 
     amount_numeric = _extract_amount_numeric(normalized_text)
+    amount_source = "ocr" if amount_numeric else None
     date = _first_match(DATE_PATTERN, normalized_text)
     date_iso = _parse_date_iso(date)
     date_validity = _date_validity(date_iso)
@@ -71,15 +130,22 @@ def parse_check_text(raw_text: str, confidence: float | None = None) -> CheckDat
     memo = _extract_memo(lines)
     amount_words = _extract_amount_words(lines)
     amount_words_numeric = _amount_words_to_numeric(amount_words)
+
+    # Phase 1 fallback: if numeric is missing but we have words, derive numeric from words
+    if amount_numeric is None and amount_words_numeric:
+        amount_numeric = amount_words_numeric
+        amount_source = "derived_from_words"
+
     amount_consistent = _amounts_match(amount_numeric, amount_words_numeric)
     routing_number, account_number, micr_check_number = _extract_micr_numbers(lines)
     check_number = _extract_check_number(normalized_text) or micr_check_number
-    bank_name = _extract_bank_name(normalized_text)
+    bank_name = _extract_bank_name(normalized_text, routing_number=routing_number)
     account_holder_address = _extract_account_holder_address(lines)
     field_confidence = _build_field_confidence(
         confidence=confidence,
         date=date,
         payee=payee,
+        payee_address=payee_address,
         amount_numeric=amount_numeric,
         amount_words=amount_words,
         amount_words_numeric=amount_words_numeric,
@@ -90,6 +156,10 @@ def parse_check_text(raw_text: str, confidence: float | None = None) -> CheckDat
         check_number=check_number,
     )
 
+    # Cap derived amount confidence at 75 so it stays flagged for review
+    if amount_source == "derived_from_words" and field_confidence.get("amount_numeric") is not None:
+        field_confidence["amount_numeric"] = min(field_confidence["amount_numeric"], 75.0)
+
     return CheckData(
         date=date,
         date_iso=date_iso,
@@ -97,6 +167,7 @@ def parse_check_text(raw_text: str, confidence: float | None = None) -> CheckDat
         payee=payee,
         payee_address=payee_address,
         amount_numeric=amount_numeric,
+        amount_source=amount_source,
         amount_words=amount_words,
         amount_words_numeric=amount_words_numeric,
         amount_consistent=amount_consistent,
@@ -202,6 +273,7 @@ def _build_field_confidence(
     confidence: float | None,
     date: str | None,
     payee: str | None,
+    payee_address: str | None = None,
     amount_numeric: str | None,
     amount_words: str | None,
     amount_words_numeric: str | None,
@@ -225,6 +297,7 @@ def _build_field_confidence(
     return {
         "date": _score_present(date, base, 35, floor=82),
         "payee": _score_present(payee, base, 32, floor=78),
+        "payee_address": _score_present(payee_address, base, 25, floor=75),
         "amount_numeric": amount_numeric_confidence,
         "amount_words": amount_words_confidence,
         "amount_words_numeric": _score_present(amount_words_numeric, base, 30, floor=80),
@@ -444,14 +517,65 @@ def _trim_field(value: str) -> str | None:
     return cleaned or None
 
 
-def _extract_bank_name(text: str) -> str | None:
-    """Detect known bank names from OCR text."""
+def _extract_bank_name(text: str, routing_number: str | None = None) -> str | None:
+    """Detect known bank names using multiple strategies.
+
+    Strategy 1: Regex match (handles clean OCR)
+    Strategy 2: Routing number lookup (most reliable - MICR OCR is robust)
+    Strategy 3: Fuzzy match on alphanumeric-stripped text (handles OCR garble)
+    """
+    # Strategy 1: Direct regex match
     lowered = text.lower()
     for canonical_name, patterns in KNOWN_BANKS:
         for pattern in patterns:
             if re.search(pattern, lowered):
                 return canonical_name
+
+    # Strategy 2: Routing number lookup (very reliable since MICR is clean)
+    if routing_number and routing_number in ROUTING_TO_BANK:
+        return ROUTING_TO_BANK[routing_number]
+
+    # Strategy 3: Fuzzy match on stripped text (alphanumeric only, no spaces)
+    # Helps with OCR errors like "BANKOFAMERICAN" or "BAKOFAMERICA"
+    stripped = re.sub(r"[^a-z]", "", lowered)
+    for canonical_name, token in BANK_FUZZY_TOKENS:
+        if _fuzzy_contains(stripped, token, max_errors=2):
+            return canonical_name
+
     return None
+
+
+def _fuzzy_contains(haystack: str, needle: str, max_errors: int = 2) -> bool:
+    """Check if `haystack` contains `needle` allowing up to `max_errors` substitutions/deletions/insertions."""
+    if not needle or not haystack:
+        return False
+    if needle in haystack:
+        return True
+    # Sliding window over multiple sizes (n - max_errors to n + max_errors)
+    n = len(needle)
+    for window_size in range(max(1, n - max_errors), n + max_errors + 1):
+        for i in range(len(haystack) - window_size + 1):
+            window = haystack[i : i + window_size]
+            if _edit_distance_within(window, needle, max_errors):
+                return True
+    return False
+
+
+def _edit_distance_within(a: str, b: str, max_errors: int) -> bool:
+    """Bounded Levenshtein - returns True if edit distance(a, b) <= max_errors."""
+    if abs(len(a) - len(b)) > max_errors:
+        return False
+    # Standard DP, early exit if min row exceeds max_errors
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i] + [0] * len(b)
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+        if min(curr) > max_errors:
+            return False
+        prev = curr
+    return prev[-1] <= max_errors
 
 
 def _parse_date_iso(date_str: str | None) -> str | None:

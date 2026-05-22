@@ -36,6 +36,7 @@ class CheckExtractor:
             amount_numeric, amount_words = extract_amount_from_regions(amount_regions)
             if amount_numeric and result.amount_numeric is None:
                 result.amount_numeric = amount_numeric
+                result.amount_source = "ocr"
                 result.field_confidence["amount_numeric"] = 85.0
             if amount_words and result.amount_words is None:
                 result.amount_words = amount_words
@@ -49,6 +50,13 @@ class CheckExtractor:
                     if result.amount_consistent:
                         result.field_confidence["amount_numeric"] = 95.0
                         result.field_confidence["amount_words"] = 92.0
+
+            # Phase 1 fallback: still no numeric? derive from words
+            if result.amount_numeric is None and result.amount_words_numeric:
+                result.amount_numeric = result.amount_words_numeric
+                result.amount_source = "derived_from_words"
+                result.field_confidence["amount_numeric"] = 75.0
+
             result.review_recommended_fields = review_fields(result.field_confidence)
 
         region_text = read_bank_of_america_regions(original_image)

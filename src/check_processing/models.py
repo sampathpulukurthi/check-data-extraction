@@ -15,6 +15,10 @@ class CheckData(BaseModel):
     payee: str | None = None
     payee_address: str | None = None
     amount_numeric: str | None = None
+    amount_source: str | None = Field(
+        default=None,
+        description="Source of amount_numeric: 'ocr' (extracted directly), 'derived_from_words' (fallback from amount_words)",
+    )
     amount_words: str | None = None
     amount_words_numeric: str | None = None
     amount_consistent: bool | None = None

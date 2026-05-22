@@ -4,12 +4,22 @@ import tempfile
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 
 from check_processing.extractor import CheckExtractor
 from check_processing.models import CheckData
 from check_processing.ocr import OCRError
 
 app = FastAPI(title="Bank Check Processing API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 extractor = CheckExtractor()
 
 
