@@ -1,0 +1,36 @@
+[project]
+name = "fastapi-check-processing"
+version = "0.1.0"
+description = "Extract structured fields from bank check images with OCR and FastAPI."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.111.0",
+    "uvicorn[standard]>=0.30.0",
+    "pillow>=10.0.0",
+    "pytesseract>=0.3.10",
+    "python-multipart>=0.0.9",
+    "pydantic>=2.7.0",
+]
+
+[project.optional-dependencies]
+image = [
+    "opencv-python>=4.9.0.80",
+    "numpy>=1.26.0",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+extract-check = "check_processing.cli:main"
+
+[build-system]
+requires = ["setuptools>=69.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
